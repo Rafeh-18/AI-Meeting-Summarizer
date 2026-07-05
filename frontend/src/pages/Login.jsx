@@ -1,49 +1,83 @@
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { Mic, Mail, Lock, ArrowLeft, Eye, EyeOff } from 'lucide-react'
 import { useState } from 'react'
+import { useAuth } from '../context/AuthContext'
 
 export default function Login() {
   const [showPw, setShowPw] = useState(false)
+  const [form, setForm] = useState({ email: '', password: '' })
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
+  const { login } = useAuth()
+  const navigate = useNavigate()
+
+  function handleChange(e) {
+    setForm((f) => ({ ...f, [e.target.name]: e.target.value }))
+  }
+
+  async function handleSubmit(e) {
+    e.preventDefault()
+    setError('')
+    setLoading(true)
+    try {
+      await login(form)
+      navigate('/dashboard')
+    } catch (err) {
+      const msg =
+        err.response?.data?.errors?.general ||
+        Object.values(err.response?.data?.errors || {})[0] ||
+        'Something went wrong. Please try again.'
+      setError(msg)
+    } finally {
+      setLoading(false)
+    }
+  }
 
   return (
     <div className="auth-page">
-      {/* Back link */}
       <Link to="/" className="btn btn-ghost btn-sm auth-back">
         <ArrowLeft size={14} /> Back
       </Link>
-
       <div className="auth-card">
-        {/* Logo */}
         <div className="auth-logo">
           <span className="auth-logo-icon">
             <Mic size={18} color="#fff" />
           </span>
           Clario
         </div>
-
-        {/* Heading */}
         <div className="auth-heading">
           <h1>Welcome back</h1>
           <p>Sign in to access your meeting history</p>
         </div>
 
-        {/* Form */}
-        <form className="auth-form" onSubmit={(e) => e.preventDefault()}>
-          {/* Email */}
+        {error && (
+          <div style={{
+            background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)',
+            color: '#f87171', borderRadius: 8, padding: '10px 14px',
+            fontSize: '0.875rem', marginBottom: 16,
+          }}>
+            {error}
+          </div>
+        )}
+
+        <form className="auth-form" onSubmit={handleSubmit}>
           <div className="form-group">
             <label className="form-label">Email</label>
             <div className="form-input-icon-wrap">
               <Mail size={15} className="form-input-icon" />
               <input
                 type="email"
+                name="email"
                 className="form-input"
                 placeholder="you@company.com"
                 autoComplete="email"
+                value={form.email}
+                onChange={handleChange}
+                required
               />
             </div>
           </div>
 
-          {/* Password */}
           <div className="form-group">
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
               <label className="form-label">Password</label>
@@ -55,10 +89,14 @@ export default function Login() {
               <Lock size={15} className="form-input-icon" />
               <input
                 type={showPw ? 'text' : 'password'}
+                name="password"
                 className="form-input"
                 placeholder="••••••••"
                 autoComplete="current-password"
                 style={{ paddingRight: 40 }}
+                value={form.password}
+                onChange={handleChange}
+                required
               />
               <button
                 type="button"
@@ -71,19 +109,16 @@ export default function Login() {
             </div>
           </div>
 
-          {/* Remember me */}
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
             <input type="checkbox" style={{ accentColor: 'var(--accent)', width: 15, height: 15 }} />
             <span style={{ fontSize: '0.875rem', color: 'var(--text-2)' }}>Keep me signed in</span>
           </label>
 
-          {/* Submit */}
-          <button type="submit" className="btn btn-primary auth-submit">
-            Sign in
+          <button type="submit" className="btn btn-primary auth-submit" disabled={loading}>
+            {loading ? 'Signing in…' : 'Sign in'}
           </button>
         </form>
 
-        {/* Footer */}
         <p className="auth-footer">
           No account yet?{' '}
           <Link to="/register">Create one free</Link>

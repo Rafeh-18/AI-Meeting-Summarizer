@@ -1,15 +1,16 @@
-import { Link, useLocation } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import {
   LayoutDashboard, Video, FileText, BarChart2,
   Settings, LogOut, Mic, MessageSquare, Download,
 } from 'lucide-react'
+import { useAuth } from '../context/AuthContext'
 
 const NAV = [
   {
     label: 'Main',
     items: [
       { to: '/dashboard',     icon: LayoutDashboard, label: 'Dashboard',    badge: null },
-      { to: '/meetings',      icon: Video,           label: 'Meetings',     badge: '3'  },
+      { to: '/meetings',      icon: Video,           label: 'Meetings',     badge: null },
       { to: '/transcripts',   icon: FileText,        label: 'Transcripts',  badge: null },
     ],
   },
@@ -29,8 +30,26 @@ const NAV = [
   },
 ]
 
+function getInitials(fullName) {
+  if (!fullName) return '?'
+  const parts = fullName.trim().split(' ')
+  const first = parts[0]?.[0] || ''
+  const last = parts.length > 1 ? parts[parts.length - 1][0] : ''
+  return (first + last).toUpperCase()
+}
+
 export default function Sidebar() {
   const { pathname } = useLocation()
+  const { user, logout } = useAuth()
+  const navigate = useNavigate()
+
+  async function handleLogout() {
+    try {
+      await logout()
+    } finally {
+      navigate('/login')
+    }
+  }
 
   return (
     <aside className="sidebar">
@@ -65,12 +84,17 @@ export default function Sidebar() {
       {/* User footer */}
       <div className="sidebar-footer">
         <div className="user-chip">
-          <div className="user-avatar">RM</div>
+          <div className="user-avatar">{getInitials(user?.full_name)}</div>
           <div className="user-info">
-            <p className="user-name">Rafeh Maddouri</p>
-            <p className="user-email">rafeh@example.com</p>
+            <p className="user-name">{user?.full_name || 'Loading…'}</p>
+            <p className="user-email">{user?.email || ''}</p>
           </div>
-          <button className="btn-icon" style={{ marginLeft: 'auto' }} title="Sign out">
+          <button
+            className="btn-icon"
+            style={{ marginLeft: 'auto' }}
+            title="Sign out"
+            onClick={handleLogout}
+          >
             <LogOut size={14} />
           </button>
         </div>

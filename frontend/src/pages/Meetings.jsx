@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import Sidebar from '../components/Sidebar'
 import UploadModal from '../components/UploadModal'
 import ConfirmDialog from '../components/ConfirmDialog'
@@ -6,7 +7,7 @@ import { meetingService } from '../services/meetingService'
 import { formatDuration, formatMeetingDate } from '../utils/format'
 import {
     Plus, Search, ChevronRight, Video,
-    Download, Eye, Trash2, Mic, Upload,
+    Download, Eye, Trash2, Mic, Upload, Sparkles,
 } from 'lucide-react'
 
 function StatusBadge({ status }) {
@@ -24,6 +25,7 @@ const FILTERS = [
 ]
 
 export default function Meetings() {
+    const navigate = useNavigate()
     const [meetings, setMeetings] = useState([])
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState('')
@@ -31,6 +33,7 @@ export default function Meetings() {
     const [filter, setFilter] = useState('all')
     const [uploadOpen, setUploadOpen] = useState(false)
     const [pendingDeleteId, setPendingDeleteId] = useState(null)
+    const [processingId, setProcessingId] = useState(null)
 
     async function load() {
         setLoading(true)
@@ -57,6 +60,19 @@ export default function Meetings() {
             setMeetings((prev) => prev.filter((m) => m.id !== id))
         } catch (err) {
             setError('Could not delete that meeting.')
+        }
+    }
+
+    async function handleProcess(id) {
+        setProcessingId(id)
+        setError('')
+        try {
+            const updated = await meetingService.process(id)
+            setMeetings((prev) => prev.map((m) => (m.id === id ? updated : m)))
+        } catch (err) {
+            setError(err.response?.data?.error || 'Processing failed.')
+        } finally {
+            setProcessingId(null)
         }
     }
 
@@ -194,7 +210,17 @@ export default function Meetings() {
                                                 </td>
                                                 <td>
                                                     <div className="td-row-actions">
-                                                        <button className="btn-icon" title="View">
+                                                        {m.status === 'uploaded' && (
+                                                            <button
+                                                                className="btn-icon"
+                                                                title="Process with AI"
+                                                                onClick={() => handleProcess(m.id)}
+                                                                disabled={processingId === m.id}
+                                                            >
+                                                                {processingId === m.id ? '…' : <Sparkles size={15} />}
+                                                            </button>
+                                                        )}
+                                                        <button className="btn-icon" title="View" onClick={() => navigate(`/meetings/${m.id}`)}>
                                                             <Eye size={15} />
                                                         </button>
                                                         <button className="btn-icon" title="Download PDF" disabled={!m.has_pdf}>

@@ -34,7 +34,6 @@ def create_meeting_from_file(user_id, file_storage, title=None):
     resolved_title = (
         title.strip() if title and title.strip() else original_name.rsplit(".", 1)[0]
     )
-
     meeting = Meeting(
         user_id=user_id,
         title=resolved_title,
@@ -43,6 +42,7 @@ def create_meeting_from_file(user_id, file_storage, title=None):
         participant_count=0,
         action_item_count=0,
         has_pdf=False,
+        file_path=file_path,
         meeting_date=datetime.utcnow(),
     )
     db.session.add(meeting)

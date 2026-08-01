@@ -8,4 +8,5 @@ export const meetingService = {
   get: (id) => api.get(`/meetings/${id}`).then((r) => r.data.meeting),
   analytics: () => api.get('/meetings/analytics').then((r) => r.data.analytics),
   upload: (formData) => api.post('/meetings/upload', formData).then((r) => r.data.meeting),
+  process: (id) => api.post(`/meetings/${id}/process`).then((r) => r.data.meeting),
 }

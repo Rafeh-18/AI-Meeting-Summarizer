@@ -6,3 +6,4 @@ Flask-Bcrypt==1.0.1
 psycopg[binary]==3.2.13
 python-dotenv==1.0.1
 mutagen==1.47.0
+openai>=1.50.0

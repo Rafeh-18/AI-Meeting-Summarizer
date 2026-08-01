@@ -10,6 +10,7 @@ import Transcripts from './pages/Transcripts'
 import Settings from './pages/Settings'
 import Analytics from './pages/Analytics'
 import Reports from './pages/Reports'
+import MeetingDetail from './pages/MeetingDetail'
 
 export default function App() {
   return (
@@ -64,6 +65,14 @@ export default function App() {
             element={
               <ProtectedRoute>
                 <Reports />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/meetings/:id"
+            element={
+              <ProtectedRoute>
+                <MeetingDetail />
               </ProtectedRoute>
             }
           />

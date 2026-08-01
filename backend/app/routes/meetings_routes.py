@@ -1,4 +1,5 @@
 from flask import Blueprint, request, jsonify
+from app.controllers.ai_controller import process_meeting  
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from app.controllers.meetings_controller import (
     get_meetings_for_user,
@@ -73,3 +74,15 @@ from app.controllers.analytics_controller import get_analytics_for_user  # add t
 def analytics():
     user_id = int(get_jwt_identity())
     return jsonify({"analytics": get_analytics_for_user(user_id)}), 200
+
+
+
+
+@meetings_bp.post("/meetings/<int:meeting_id>/process")
+@jwt_required()
+def process(meeting_id):
+    user_id = int(get_jwt_identity())
+    meeting, error, status = process_meeting(user_id, meeting_id)
+    if error:
+        return jsonify(error), status
+    return jsonify({"meeting": meeting}), status

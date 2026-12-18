@@ -13,7 +13,7 @@ ENV_PATH = BASE_DIR / ".env"
 load_dotenv(ENV_PATH)
 
 from app.config import Config
-from app.extensions import db, jwt, bcrypt, cors
+from app.extensions import db, jwt, bcrypt, cors, migrate
 
 
 def create_app():
@@ -27,6 +27,7 @@ def create_app():
 
     # Extensions
     db.init_app(app)
+    migrate.init_app(app, db)
     jwt.init_app(app)
     bcrypt.init_app(app)
 
@@ -55,10 +56,11 @@ def create_app():
 
 
     # Database
-    with app.app_context():
-        from app.models import user, meeting
-        from app.models import chat_message
-        db.create_all()
+    if app.config["AUTO_CREATE_SCHEMA"]:
+        with app.app_context():
+            from app.models import user, meeting
+            from app.models import chat_message
+            db.create_all()
 
 
     @app.errorhandler(404)

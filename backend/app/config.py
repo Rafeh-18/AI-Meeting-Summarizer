@@ -10,6 +10,9 @@ BASE_DIR = os.path.abspath(
 class Config:
     ENV = os.getenv("FLASK_ENV", "development").strip().lower()
     IS_PRODUCTION = ENV == "production"
+    AUTO_CREATE_SCHEMA = os.getenv(
+        "AUTO_CREATE_SCHEMA", "false" if IS_PRODUCTION else "true"
+    ).strip().lower() in {"1", "true", "yes", "on"}
 
     GROQ_API_KEY = os.getenv("GROQ_API_KEY")
     GROQ_CHAT_MODEL = os.getenv("GROQ_CHAT_MODEL", "llama-3.3-70b-versatile")
@@ -103,6 +106,9 @@ class Config:
         if "*" in cls.CORS_ORIGINS:
             errors.append("FRONTEND_ORIGINS cannot contain wildcard origins")
         if cls.IS_PRODUCTION:
+            auto_create_override = os.getenv("AUTO_CREATE_SCHEMA", "").strip().lower()
+            if auto_create_override in {"1", "true", "yes", "on"}:
+                errors.append("AUTO_CREATE_SCHEMA must be disabled in production")
             if any(not origin.startswith("https://") for origin in cls.CORS_ORIGINS):
                 errors.append("Production FRONTEND_ORIGINS must use HTTPS")
             for name, value in (

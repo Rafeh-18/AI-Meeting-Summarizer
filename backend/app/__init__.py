@@ -1,9 +1,9 @@
-from flask import Flask
-from app.config import Config
-from app.extensions import db, jwt, bcrypt, cors
-from dotenv import load_dotenv
+import logging
 import os
+from flask import Flask, jsonify
+from dotenv import load_dotenv
 from pathlib import Path
+from flask_jwt_extended.exceptions import CSRFError
 
 
 # Load .env from project root
@@ -12,27 +12,17 @@ ENV_PATH = BASE_DIR / ".env"
 
 load_dotenv(ENV_PATH)
 
+from app.config import Config
+from app.extensions import db, jwt, bcrypt, cors
+
 
 def create_app():
-
     app = Flask(__name__)
 
     # Load config
+    Config.validate()
     app.config.from_object(Config)
-
-    # Force OpenAI key into Flask config
-    app.config["OPENAI_API_KEY"] = os.getenv("OPENAI_API_KEY")
-
-
-    print(
-        "ENV PATH:",
-        ENV_PATH
-    )
-
-    print(
-        "OPENAI KEY LOADED:",
-        bool(app.config["OPENAI_API_KEY"])
-    )
+    app.logger.setLevel(logging.INFO)
 
 
     # Extensions
@@ -43,9 +33,9 @@ def create_app():
     cors.init_app(
         app,
         supports_credentials=True,
-        origins=[
-            app.config["CORS_ORIGIN"]
-        ]
+        origins=list(app.config["CORS_ORIGINS"]),
+        allow_headers=["Content-Type", "X-CSRF-TOKEN"],
+        methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     )
 
 
@@ -67,14 +57,50 @@ def create_app():
     # Database
     with app.app_context():
         from app.models import user, meeting
+        from app.models import chat_message
         db.create_all()
 
 
     @app.errorhandler(404)
     def not_found(e):
-        return {
-            "error": "Not found"
-        }, 404
+        return jsonify({"error": "Not found"}), 404
 
+    @app.errorhandler(400)
+    def bad_request(e):
+        return jsonify({"error": "Invalid request."}), 400
+
+    @app.errorhandler(413)
+    def too_large(e):
+        return jsonify({"errors": {"file": "The uploaded file is too large."}}), 413
+
+    @app.errorhandler(CSRFError)
+    def csrf_error(e):
+        return jsonify({"error": "CSRF validation failed."}), 401
+
+    @app.errorhandler(500)
+    def internal_error(e):
+        app.logger.exception("Unhandled application error")
+        return jsonify({"error": "An internal server error occurred."}), 500
+
+    @app.errorhandler(Exception)
+    def unhandled_error(e):
+        app.logger.exception("Unhandled exception")
+        return jsonify({"error": "An internal server error occurred."}), 500
+
+    @jwt.unauthorized_loader
+    def jwt_missing(reason):
+        return jsonify({"error": "Authentication required."}), 401
+
+    @jwt.invalid_token_loader
+    def jwt_invalid(reason):
+        return jsonify({"error": "Invalid authentication token."}), 401
+
+    @jwt.expired_token_loader
+    def jwt_expired(jwt_header, jwt_payload):
+        return jsonify({"error": "Authentication token expired."}), 401
+
+    @jwt.needs_fresh_token_loader
+    def jwt_not_fresh(jwt_header, jwt_payload):
+        return jsonify({"error": "A fresh authentication token is required."}), 401
 
     return app

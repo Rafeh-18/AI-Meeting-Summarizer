@@ -6,6 +6,8 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 def validate_register(data):
+    if not isinstance(data, dict):
+        return {"general": "A JSON object is required."}, {}
     errors = {}
     full_name = (data.get("full_name") or "").strip()
     email = (data.get("email") or "").strip().lower()
@@ -40,6 +42,8 @@ def register_user(data):
 
 
 def authenticate_user(data):
+    if not isinstance(data, dict):
+        return None, {"errors": {"general": "A JSON object is required."}}, 400
     email = (data.get("email") or "").strip().lower()
     password = data.get("password") or ""
 
@@ -53,6 +57,8 @@ def authenticate_user(data):
     return user, None, 200
 
 def update_profile(user, data):
+    if not isinstance(data, dict):
+        return None, {"general": "A JSON object is required."}
     full_name = (data.get("full_name") or "").strip()
     email = (data.get("email") or "").strip().lower()
 
@@ -77,6 +83,8 @@ def update_profile(user, data):
 
 
 def change_password(user, data):
+    if not isinstance(data, dict):
+        return {"general": "A JSON object is required."}
     current_password = data.get("current_password") or ""
     new_password = data.get("new_password") or ""
 

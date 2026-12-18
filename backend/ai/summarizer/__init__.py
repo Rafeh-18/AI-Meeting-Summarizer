@@ -1,5 +1,5 @@
 import json
-from openai import OpenAI
+from groq import Groq
 from flask import current_app
 
 SYSTEM_PROMPT = """You analyze meeting transcripts for a meeting-summarization product.
@@ -18,9 +18,9 @@ If a category has nothing relevant, return an empty array for it. Do not invent 
 
 
 def summarize_transcript(transcript_text):
-    client = OpenAI(api_key=current_app.config["OPENAI_API_KEY"])
+    client = Groq(api_key=current_app.config["GROQ_API_KEY"])
     response = client.chat.completions.create(
-        model="gpt-4o-mini",
+        model=current_app.config["GROQ_CHAT_MODEL"],
         messages=[
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": transcript_text},

@@ -10,6 +10,7 @@ from flask_jwt_extended import (
 )
 from app.controllers.auth_controller import register_user, authenticate_user
 from app.models.user import User
+from app.utils.security import auth_attempt_limiter
 
 auth_bp = Blueprint("auth", __name__)
 
@@ -62,9 +63,15 @@ def register():
 
 @auth_bp.post("/login")
 def login():
-    user, error_body, status = authenticate_user(request.get_json(silent=True) or {})
+    data = request.get_json(silent=True)
+    email = data.get("email", "").strip().lower() if isinstance(data, dict) else ""
+    key = f"{request.remote_addr or 'unknown'}:{email[:255]}"
+    if not auth_attempt_limiter.allowed(key):
+        return jsonify({"errors": {"general": "Too many login attempts. Try again later."}}), 429
+    user, error_body, status = authenticate_user(data or {})
     if error_body:
         return jsonify(error_body), status
+    auth_attempt_limiter.clear(key)
 
     access_token = create_access_token(identity=str(user.id))
     refresh_token = create_refresh_token(identity=str(user.id))
@@ -76,6 +83,7 @@ def login():
 
 
 @auth_bp.post("/logout")
+@jwt_required(optional=True)
 def logout():
     resp = jsonify({"message": "Logged out"})
     unset_jwt_cookies(resp)

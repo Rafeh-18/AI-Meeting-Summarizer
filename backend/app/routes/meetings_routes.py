@@ -1,5 +1,7 @@
-from flask import Blueprint, request, jsonify
-from app.controllers.ai_controller import process_meeting  
+from flask import Blueprint, request, jsonify, send_file
+from app.controllers.ai_controller import process_meeting, chat_with_meeting
+from app.controllers.chat_controller import get_chat_history, send_chat_message
+from app.controllers.reports_controller import generate_pdf_for_meeting
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from app.controllers.meetings_controller import (
     get_meetings_for_user,
@@ -41,8 +43,12 @@ def get_one(meeting_id):
 @jwt_required()
 def create():
     user_id = int(get_jwt_identity())
-    data = request.get_json(silent=True) or {}
-    meeting = create_meeting(user_id, data)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "A JSON object is required."}), 400
+    meeting, error = create_meeting(user_id, data)
+    if error:
+        return jsonify(error), 400
     return jsonify({"meeting": meeting}), 201
 
 
@@ -86,3 +92,43 @@ def process(meeting_id):
     if error:
         return jsonify(error), status
     return jsonify({"meeting": meeting}), status
+
+
+@meetings_bp.get("/meetings/<int:meeting_id>/pdf")
+@jwt_required()
+def download_pdf(meeting_id):
+    user_id = int(get_jwt_identity())
+    pdf_path, error, status = generate_pdf_for_meeting(user_id, meeting_id)
+    if error:
+        return jsonify(error), status
+    return send_file(
+        pdf_path,
+        as_attachment=True,
+        download_name=f"meeting-{meeting_id}-report.pdf",
+        mimetype="application/pdf",
+    )
+
+
+@meetings_bp.post("/meetings/<int:meeting_id>/chat")
+@jwt_required()
+def chat(meeting_id):
+    user_id = int(get_jwt_identity())
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "A JSON object is required."}), 400
+    result, error, status = send_chat_message(
+        user_id, meeting_id, data.get("message", "")
+    )
+    if error:
+        return jsonify(error), status
+    return jsonify(result), status
+
+
+@meetings_bp.get("/meetings/<int:meeting_id>/chat")
+@jwt_required()
+def chat_history(meeting_id):
+    user_id = int(get_jwt_identity())
+    messages, error, status = get_chat_history(user_id, meeting_id)
+    if error:
+        return jsonify(error), status
+    return jsonify({"messages": messages}), status

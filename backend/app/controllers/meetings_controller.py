@@ -1,39 +1,28 @@
 from datetime import datetime, timedelta
 from app.extensions import db
 from app.models.meeting import Meeting
+from app.models.chat_message import ChatMessage
 import os
-import uuid
-from datetime import datetime
-from werkzeug.utils import secure_filename
 from flask import current_app
 from app.utils.audio import get_duration_seconds
-
-
-def allowed_file(filename):
-    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    return ext in current_app.config["ALLOWED_EXTENSIONS"]
+from app.utils.security import remove_owned_file, validate_upload
 
 
 def create_meeting_from_file(user_id, file_storage, title=None):
-    if not file_storage or file_storage.filename == "":
-        return None, {"errors": {"file": "No file was provided."}}
-
-    if not allowed_file(file_storage.filename):
-        return None, {"errors": {"file": "Unsupported file type."}}
-
-    upload_dir = os.path.join(current_app.config["UPLOAD_FOLDER"], str(user_id))
-    os.makedirs(upload_dir, exist_ok=True)
-
-    original_name = secure_filename(file_storage.filename)
-    ext = original_name.rsplit(".", 1)[-1].lower()
-    stored_name = f"{uuid.uuid4().hex}.{ext}"
-    file_path = os.path.join(upload_dir, stored_name)
-    file_storage.save(file_path)
+    file_path, error = validate_upload(file_storage, user_id)
+    if error:
+        return None, error
 
     duration = get_duration_seconds(file_path)
-    resolved_title = (
-        title.strip() if title and title.strip() else original_name.rsplit(".", 1)[0]
-    )
+    if duration > current_app.config["MAX_MEETING_DURATION_SECONDS"]:
+        remove_owned_file(file_path, current_app.config["UPLOAD_FOLDER"])
+        return None, {"errors": {"file": "The meeting exceeds the maximum duration."}}
+
+    raw_title = (title or "").strip()
+    if len(raw_title) > current_app.config["MAX_MEETING_TITLE_LENGTH"]:
+        remove_owned_file(file_path, current_app.config["UPLOAD_FOLDER"])
+        return None, {"errors": {"title": "Meeting title is too long."}}
+    resolved_title = raw_title or "Untitled meeting"
     meeting = Meeting(
         user_id=user_id,
         title=resolved_title,
@@ -45,8 +34,13 @@ def create_meeting_from_file(user_id, file_storage, title=None):
         file_path=file_path,
         meeting_date=datetime.utcnow(),
     )
-    db.session.add(meeting)
-    db.session.commit()
+    try:
+        db.session.add(meeting)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        remove_owned_file(file_path, current_app.config["UPLOAD_FOLDER"])
+        raise
     return meeting.to_dict(), None
 
 
@@ -90,27 +84,41 @@ def get_stats_for_user(user_id):
 
 
 def create_meeting(user_id, data):
+    title = (data.get("title") or "Untitled meeting").strip()
+    if not title:
+        title = "Untitled meeting"
+    if len(title) > current_app.config["MAX_MEETING_TITLE_LENGTH"]:
+        return None, {"errors": {"title": "Meeting title is too long."}}
     meeting = Meeting(
         user_id=user_id,
-        title=data.get("title", "Untitled meeting"),
-        status=data.get("status", "uploaded"),
-        duration_seconds=data.get("duration_seconds", 0),
-        participant_count=data.get("participant_count", 0),
-        action_item_count=data.get("action_item_count", 0),
-        has_pdf=data.get("has_pdf", False),
+        title=title,
+        status="uploaded",
+        duration_seconds=0,
+        participant_count=0,
+        action_item_count=0,
+        has_pdf=False,
         meeting_date=datetime.utcnow(),
     )
     db.session.add(meeting)
     db.session.commit()
-    return meeting.to_dict()
+    return meeting.to_dict(), None
 
 
 def delete_meeting(user_id, meeting_id):
     meeting = Meeting.query.filter_by(id=meeting_id, user_id=user_id).first()
     if not meeting:
         return False
+    file_path = meeting.file_path
+    ChatMessage.query.filter_by(meeting_id=meeting_id, user_id=user_id).delete(
+        synchronize_session=False
+    )
     db.session.delete(meeting)
     db.session.commit()
+    remove_owned_file(file_path, current_app.config["UPLOAD_FOLDER"])
+    remove_owned_file(
+        os.path.join(current_app.config["PDF_FOLDER"], str(user_id), f"{meeting_id}.pdf"),
+        current_app.config["PDF_FOLDER"],
+    )
     return True
 
 def get_meeting_by_id(user_id, meeting_id):

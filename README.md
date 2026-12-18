@@ -97,7 +97,7 @@ Each meeting produces a professional report containing:
 
 ### AI Layer
 - Faster-Whisper *(speech-to-text)*
-- OpenAI / Local LLM *(summarization)*
+- Groq *(summarization and meeting chat)*
 - Pyannote *(optional speaker diarization)*
 
 ### Database

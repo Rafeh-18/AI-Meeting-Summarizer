@@ -2,12 +2,13 @@ import { useEffect, useState } from 'react'
 import Sidebar from '../components/Sidebar'
 import { meetingService } from '../services/meetingService'
 import { formatMeetingDate } from '../utils/format'
-import { ChevronRight, FileDown, Download } from 'lucide-react'
+import { ChevronRight, FileDown, Download, Loader2 } from 'lucide-react'
 
 export default function Reports() {
   const [meetings, setMeetings] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [downloadingId, setDownloadingId] = useState(null)
 
   useEffect(() => {
     meetingService
@@ -17,7 +18,22 @@ export default function Reports() {
       .finally(() => setLoading(false))
   }, [])
 
-  const availableCount = meetings.filter((m) => m.has_pdf).length
+  const availableCount = meetings.filter((m) => m.status === 'processed').length
+
+  const handleDownload = async (meeting) => {
+    setError('')
+    setDownloadingId(meeting.id)
+    try {
+      await meetingService.downloadPdf(meeting.id, `${meeting.title}.pdf`)
+      setMeetings((prev) =>
+        prev.map((m) => (m.id === meeting.id ? { ...m, has_pdf: true } : m))
+      )
+    } catch {
+      setError('Could not generate the report. Please try again.')
+    } finally {
+      setDownloadingId(null)
+    }
+  }
 
   return (
     <div className="dashboard-layout">
@@ -70,26 +86,42 @@ export default function Reports() {
                   </tr>
                 </thead>
                 <tbody>
-                  {meetings.map((m) => (
-                    <tr key={m.id}>
-                      <td>
-                        <p className="meeting-name">{m.title}</p>
-                      </td>
-                      <td className="td-date">{formatMeetingDate(m.meeting_date)}</td>
-                      <td>
-                        {m.has_pdf ? (
-                          <span className="badge badge-green">✓ Ready</span>
-                        ) : (
-                          <span className="badge badge-muted">Not generated yet</span>
-                        )}
-                      </td>
-                      <td>
-                        <button className="btn-icon" title="Download PDF" disabled={!m.has_pdf}>
-                          <Download size={15} />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {meetings.map((m) => {
+                    const isReady = m.status === 'processed'
+                    const isDownloading = downloadingId === m.id
+
+                    return (
+                      <tr key={m.id}>
+                        <td>
+                          <p className="meeting-name">{m.title}</p>
+                        </td>
+                        <td className="td-date">{formatMeetingDate(m.meeting_date)}</td>
+                        <td>
+                          {m.has_pdf ? (
+                            <span className="badge badge-green">✓ Ready</span>
+                          ) : isReady ? (
+                            <span className="badge badge-muted">Not generated yet</span>
+                          ) : (
+                            <span className="badge badge-muted">Awaiting processing</span>
+                          )}
+                        </td>
+                        <td>
+                          <button
+                            className="btn-icon"
+                            title={isReady ? 'Download PDF' : 'Process this meeting first'}
+                            disabled={!isReady || isDownloading}
+                            onClick={() => handleDownload(m)}
+                          >
+                            {isDownloading ? (
+                              <Loader2 size={15} className="spin" />
+                            ) : (
+                              <Download size={15} />
+                            )}
+                          </button>
+                        </td>
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
             </div>

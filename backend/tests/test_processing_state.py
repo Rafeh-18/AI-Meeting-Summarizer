@@ -1,12 +1,15 @@
 import os
 import subprocess
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
+import pytest
 from sqlalchemy import create_engine, inspect
 
 from app.controllers import ai_controller
 from app.extensions import db
+from app.models.chat_message import ChatMessage
 from app.models.meeting import Meeting
 
 from .conftest import register
@@ -190,5 +193,270 @@ def test_processing_migration_upgrades_isolated_database(tmp_path):
         "processing_started_at",
         "processing_attempts",
         "last_processing_error",
+        "processing_token",
     }.issubset(columns)
+    downgrade = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "flask",
+            "--app",
+            "run:app",
+            "db",
+            "downgrade",
+            "0001_baseline",
+        ],
+        cwd=backend_dir,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert downgrade.returncode == 0, downgrade.stderr
+    downgraded_engine = create_engine(f"sqlite:///{database_path.as_posix()}")
+    downgraded_columns = {
+        column["name"]
+        for column in inspect(downgraded_engine).get_columns("meetings")
+    }
+    assert "processing_token" not in downgraded_columns
+    downgraded_engine.dispose()
     engine.dispose()
+
+
+def test_stale_processing_meeting_is_recovered(client, app):
+    user = register(client)
+    meeting_id = create_meeting(app, user["id"])
+    with app.app_context():
+        meeting, error, status = ai_controller._claim_meeting(user["id"], meeting_id)
+        assert error is None and status == 200
+        meeting.processing_started_at = datetime.utcnow() - timedelta(
+            seconds=app.config["PROCESSING_STALE_TIMEOUT_SECONDS"] + 60
+        )
+        db.session.commit()
+
+        result = ai_controller.recover_stale_meetings(now=datetime.utcnow())
+        recovered = db.session.get(Meeting, meeting_id)
+
+    assert result == {"examined": 1, "recovered": 1, "exhausted": 0}
+    assert recovered.status == "failed"
+    assert recovered.processing_token is None
+    assert recovered.processing_started_at is None
+    assert recovered.last_processing_error == ai_controller.SAFE_RECOVERY_ERROR
+
+
+def test_recent_processing_meeting_is_not_recovered(client, app):
+    user = register(client)
+    meeting_id = create_meeting(app, user["id"])
+    with app.app_context():
+        meeting, error, status = ai_controller._claim_meeting(user["id"], meeting_id)
+        assert error is None and status == 200
+        result = ai_controller.recover_stale_meetings(now=datetime.utcnow())
+        current = db.session.get(Meeting, meeting_id)
+
+    assert result == {"examined": 0, "recovered": 0, "exhausted": 0}
+    assert current.status == "processing"
+    assert current.processing_token == meeting.processing_token
+
+
+def test_active_six_hour_processing_is_not_recovered(client, app):
+    user = register(client)
+    meeting_id = create_meeting(app, user["id"])
+    with app.app_context():
+        meeting, error, status = ai_controller._claim_meeting(user["id"], meeting_id)
+        assert error is None and status == 200
+        meeting.duration_seconds = 6 * 60 * 60
+        now = datetime.utcnow()
+        meeting.processing_started_at = now - timedelta(
+            seconds=app.config["PROCESSING_STALE_TIMEOUT_SECONDS"] - 60
+        )
+        db.session.commit()
+        result = ai_controller.recover_stale_meetings(now=now)
+        current = db.session.get(Meeting, meeting_id)
+
+    assert result == {"examined": 0, "recovered": 0, "exhausted": 0}
+    assert current.status == "processing"
+
+
+def test_repeated_recovery_does_not_change_recovered_meeting(client, app):
+    user = register(client)
+    meeting_id = create_meeting(app, user["id"])
+    with app.app_context():
+        meeting, _, _ = ai_controller._claim_meeting(user["id"], meeting_id)
+        meeting.processing_started_at = datetime.utcnow() - timedelta(
+            seconds=app.config["PROCESSING_STALE_TIMEOUT_SECONDS"] + 60
+        )
+        db.session.commit()
+        first = ai_controller.recover_stale_meetings(now=datetime.utcnow())
+        recovered = db.session.get(Meeting, meeting_id)
+        original_error = recovered.last_processing_error
+        second = ai_controller.recover_stale_meetings(now=datetime.utcnow())
+        unchanged = db.session.get(Meeting, meeting_id)
+
+    assert first["recovered"] == 1
+    assert second == {"examined": 0, "recovered": 0, "exhausted": 0}
+    assert unchanged.status == "failed"
+    assert unchanged.last_processing_error == original_error
+
+
+def test_retry_limit_is_enforced(client, app):
+    user = register(client)
+    meeting_id = create_meeting(app, user["id"], status="failed")
+    with app.app_context():
+        meeting = db.session.get(Meeting, meeting_id)
+        meeting.processing_attempts = app.config["MAX_PROCESSING_ATTEMPTS"]
+        db.session.commit()
+        result, error, status = ai_controller.process_meeting(user["id"], meeting_id)
+        current = db.session.get(Meeting, meeting_id)
+
+    assert result is None
+    assert status == 409
+    assert error == {"error": ai_controller.SAFE_RETRY_EXHAUSTED_ERROR}
+    assert current.status == "failed"
+    assert current.processing_attempts == app.config["MAX_PROCESSING_ATTEMPTS"]
+
+
+def test_processing_token_changes_on_retry(client, app):
+    user = register(client)
+    meeting_id = create_meeting(app, user["id"])
+    with app.app_context():
+        first, _, _ = ai_controller._claim_meeting(user["id"], meeting_id)
+        first_token = first.processing_token
+        assert ai_controller._mark_processing_failed(
+            user["id"], meeting_id, first_token
+        ) == "failed"
+        second, _, _ = ai_controller._claim_meeting(user["id"], meeting_id)
+
+    assert first_token
+    assert second.processing_token
+    assert second.processing_token != first_token
+
+
+def test_old_worker_cannot_finalize_after_recovery(client, app):
+    user = register(client)
+    meeting_id = create_meeting(app, user["id"])
+    with app.app_context():
+        meeting, _, _ = ai_controller._claim_meeting(user["id"], meeting_id)
+        old_token = meeting.processing_token
+        meeting.processing_started_at = datetime.utcnow() - timedelta(
+            seconds=app.config["PROCESSING_STALE_TIMEOUT_SECONDS"] + 60
+        )
+        db.session.commit()
+        ai_controller.recover_stale_meetings(now=datetime.utcnow())
+        fenced = ai_controller._finalize_processing_success(
+            user["id"],
+            meeting_id,
+            old_token,
+            {"summary": "stale", "action_items": []},
+            "stale transcript",
+        )
+        current = db.session.get(Meeting, meeting_id)
+
+    assert fenced is False
+    assert current.status == "failed"
+    assert current.summary_text is None
+
+
+def test_old_worker_cannot_mark_newer_attempt_failed(client, app):
+    user = register(client)
+    meeting_id = create_meeting(app, user["id"])
+    with app.app_context():
+        first, _, _ = ai_controller._claim_meeting(user["id"], meeting_id)
+        old_token = first.processing_token
+        first.processing_started_at = datetime.utcnow() - timedelta(
+            seconds=app.config["PROCESSING_STALE_TIMEOUT_SECONDS"] + 60
+        )
+        db.session.commit()
+        ai_controller.recover_stale_meetings(now=datetime.utcnow())
+        second, _, _ = ai_controller._claim_meeting(user["id"], meeting_id)
+        result = ai_controller._mark_processing_failed(
+            user["id"], meeting_id, old_token
+        )
+        current = db.session.get(Meeting, meeting_id)
+
+    assert result == "fenced"
+    assert current.status == "processing"
+    assert current.processing_token == second.processing_token
+
+
+def test_correct_token_can_finalize_successfully(client, app):
+    user = register(client)
+    meeting_id = create_meeting(app, user["id"])
+    with app.app_context():
+        meeting, _, _ = ai_controller._claim_meeting(user["id"], meeting_id)
+        finalized = ai_controller._finalize_processing_success(
+            user["id"],
+            meeting_id,
+            meeting.processing_token,
+            {"summary": "summary", "key_points": [], "action_items": []},
+            "transcript",
+        )
+        current = db.session.get(Meeting, meeting_id)
+
+    assert finalized is True
+    assert current.status == "processed"
+    assert current.processing_token is None
+    assert current.summary_text == "summary"
+
+
+def test_correct_token_can_finalize_failure(client, app):
+    user = register(client)
+    meeting_id = create_meeting(app, user["id"])
+    with app.app_context():
+        meeting, _, _ = ai_controller._claim_meeting(user["id"], meeting_id)
+        result = ai_controller._mark_processing_failed(
+            user["id"], meeting_id, meeting.processing_token
+        )
+        current = db.session.get(Meeting, meeting_id)
+
+    assert result == "failed"
+    assert current.status == "failed"
+    assert current.processing_token is None
+
+
+def test_recovery_preserves_chat_history(client, app):
+    user = register(client)
+    meeting_id = create_meeting(app, user["id"])
+    with app.app_context():
+        db.session.add(
+            ChatMessage(
+                meeting_id=meeting_id,
+                user_id=user["id"],
+                role="user",
+                content="Keep this history",
+            )
+        )
+        db.session.commit()
+        meeting, _, _ = ai_controller._claim_meeting(user["id"], meeting_id)
+        meeting.processing_started_at = datetime.utcnow() - timedelta(
+            seconds=app.config["PROCESSING_STALE_TIMEOUT_SECONDS"] + 60
+        )
+        db.session.commit()
+        ai_controller.recover_stale_meetings(now=datetime.utcnow())
+        messages = ChatMessage.query.filter_by(meeting_id=meeting_id).all()
+
+    assert len(messages) == 1
+    assert messages[0].content == "Keep this history"
+
+
+def test_recovery_rolls_back_when_commit_fails(client, app, monkeypatch):
+    user = register(client)
+    meeting_id = create_meeting(app, user["id"])
+    with app.app_context():
+        meeting, _, _ = ai_controller._claim_meeting(user["id"], meeting_id)
+        meeting.processing_started_at = datetime.utcnow() - timedelta(
+            seconds=app.config["PROCESSING_STALE_TIMEOUT_SECONDS"] + 60
+        )
+        db.session.commit()
+
+        def fail_commit():
+            raise RuntimeError("simulated recovery commit failure")
+
+        monkeypatch.setattr(db.session, "commit", fail_commit)
+        with pytest.raises(RuntimeError, match="simulated recovery commit failure"):
+            ai_controller.recover_stale_meetings(now=datetime.utcnow())
+        monkeypatch.undo()
+        current = db.session.get(Meeting, meeting_id)
+
+    assert current.status == "processing"
+    assert current.processing_token == meeting.processing_token
+    assert current.processing_started_at is not None

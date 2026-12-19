@@ -6,6 +6,7 @@ from flask import Flask
 from werkzeug.datastructures import FileStorage
 
 from app.config import Config
+from app.config import _read_optional_int
 from app.utils.security import has_valid_signature, remove_owned_file, validate_upload
 from app.utils.security import AuthAttemptLimiter
 
@@ -108,6 +109,30 @@ def test_production_config_accepts_strong_secrets_and_https_origin(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://user:password@host/db")
 
     Config.validate()
+
+
+def test_processing_config_rejects_non_numeric_values(monkeypatch):
+    monkeypatch.setenv("PROCESSING_STALE_TIMEOUT_SECONDS", "not-a-number")
+    monkeypatch.setenv("MAX_PROCESSING_ATTEMPTS", "three")
+    assert _read_optional_int("PROCESSING_STALE_TIMEOUT_SECONDS", 43200) is None
+    assert _read_optional_int("MAX_PROCESSING_ATTEMPTS", 3) is None
+
+    old_timeout = Config.PROCESSING_STALE_TIMEOUT_SECONDS
+    old_attempts = Config.MAX_PROCESSING_ATTEMPTS
+    Config.PROCESSING_STALE_TIMEOUT_SECONDS = None
+    Config.MAX_PROCESSING_ATTEMPTS = None
+    try:
+        with pytest.raises(
+            RuntimeError,
+            match=(
+                "PROCESSING_STALE_TIMEOUT_SECONDS must be an integer.*"
+                "MAX_PROCESSING_ATTEMPTS must be an integer"
+            ),
+        ):
+            Config.validate()
+    finally:
+        Config.PROCESSING_STALE_TIMEOUT_SECONDS = old_timeout
+        Config.MAX_PROCESSING_ATTEMPTS = old_attempts
 
 
 def test_auth_attempt_limiter_blocks_after_limit():

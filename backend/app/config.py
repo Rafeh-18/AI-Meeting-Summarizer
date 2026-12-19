@@ -7,6 +7,16 @@ BASE_DIR = os.path.abspath(
 )
 
 
+def _read_optional_int(name, default):
+    raw_value = os.getenv(name)
+    if raw_value is None:
+        return default
+    try:
+        return int(raw_value)
+    except (TypeError, ValueError):
+        return None
+
+
 class Config:
     ENV = os.getenv("FLASK_ENV", "development").strip().lower()
     IS_PRODUCTION = ENV == "production"
@@ -28,6 +38,10 @@ class Config:
     GROQ_TRANSCRIPTION_OVERLAP_SECONDS = float(
         os.getenv("GROQ_TRANSCRIPTION_OVERLAP_SECONDS", "5")
     )
+    PROCESSING_STALE_TIMEOUT_SECONDS = _read_optional_int(
+        "PROCESSING_STALE_TIMEOUT_SECONDS", 12 * 60 * 60
+    )
+    MAX_PROCESSING_ATTEMPTS = _read_optional_int("MAX_PROCESSING_ATTEMPTS", 3)
 
     UPLOAD_FOLDER = os.getenv("UPLOAD_FOLDER", os.path.join(BASE_DIR, "uploads"))
     PDF_FOLDER = os.getenv("PDF_FOLDER", os.path.join(BASE_DIR, "reports"))
@@ -134,5 +148,13 @@ class Config:
             >= cls.GROQ_TRANSCRIPTION_CHUNK_SECONDS
         ):
             errors.append("Upload and meeting limits must be positive")
+        if cls.PROCESSING_STALE_TIMEOUT_SECONDS is None:
+            errors.append("PROCESSING_STALE_TIMEOUT_SECONDS must be an integer")
+        elif cls.PROCESSING_STALE_TIMEOUT_SECONDS <= 0:
+            errors.append("PROCESSING_STALE_TIMEOUT_SECONDS must be positive")
+        if cls.MAX_PROCESSING_ATTEMPTS is None:
+            errors.append("MAX_PROCESSING_ATTEMPTS must be an integer")
+        elif cls.MAX_PROCESSING_ATTEMPTS <= 0:
+            errors.append("MAX_PROCESSING_ATTEMPTS must be positive")
         if errors:
             raise RuntimeError("Invalid application configuration: " + "; ".join(errors))

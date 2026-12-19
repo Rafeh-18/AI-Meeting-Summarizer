@@ -1,5 +1,6 @@
 import logging
 import os
+import click
 from flask import Flask, jsonify
 from dotenv import load_dotenv
 from pathlib import Path
@@ -61,6 +62,22 @@ def create_app():
             from app.models import user, meeting
             from app.models import chat_message
             db.create_all()
+
+    @app.cli.command("recover-stale-meetings")
+    def recover_stale_meetings_command():
+        """Recover meetings abandoned beyond the configured timeout."""
+        from app.controllers.ai_controller import recover_stale_meetings
+
+        try:
+            result = recover_stale_meetings()
+        except Exception as exc:
+            app.logger.exception("Stale meeting recovery command failed")
+            raise click.ClickException("Stale meeting recovery failed.") from exc
+        click.echo(
+            "Examined: {examined}; recovered: {recovered}; exhausted: {exhausted}".format(
+                **result
+            )
+        )
 
 
     @app.errorhandler(404)

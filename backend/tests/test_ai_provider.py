@@ -33,7 +33,7 @@ def test_summarizer_uses_groq_json_completion(app, monkeypatch):
 
     assert result["summary"] == "Summary"
     assert calls["client"]["api_key"] == app.config["GROQ_API_KEY"]
-    assert calls["model"] == "llama-3.3-70b-versatile"
+    assert calls["model"] == app.config["GROQ_CHAT_MODEL"]
     assert calls["response_format"] == {"type": "json_object"}
 
 
@@ -75,7 +75,7 @@ def test_transcriber_uses_groq_whisper_and_preserves_text_contract(app, monkeypa
         result = whisper.transcribe_audio(str(audio_path))
 
     assert result == "Transcript text"
-    assert calls["model"] == "whisper-large-v3-turbo"
+    assert calls["model"] == app.config["GROQ_TRANSCRIPTION_MODEL"]
     assert calls["response_format"] == "verbose_json"
     assert calls["timestamp_granularities"] == ["segment"]
 
@@ -118,4 +118,4 @@ def test_meeting_chat_uses_groq_and_keeps_response_contract(app, monkeypatch):
     assert error is None
     assert status == 200
     assert result == {"answer": "Grounded answer", "sources": ["Relevant transcript excerpt"]}
-    assert calls["model"] == "llama-3.3-70b-versatile"
+    assert calls["model"] == app.config["GROQ_CHAT_MODEL"]

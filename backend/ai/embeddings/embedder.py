@@ -69,6 +69,7 @@ import warnings
 from typing import Any, List, Optional, Protocol, Sequence
 
 import numpy as np
+from flask import current_app
 
 
 # ---------------------------------------------------------------------------
@@ -227,8 +228,7 @@ class MeetingKnowledgeBase:
 # RAG answer generation (reuses your existing Groq client)
 # ---------------------------------------------------------------------------
 def answer_with_context(question: str, context_chunks: Sequence[str],
-                         client: Any,
-                         model: str = "llama-3.3-70b-versatile") -> str:
+                         client: Any, model: str | None = None) -> str:
     """
     Ask the LLM to answer a question about a meeting, grounded in the
     retrieved transcript chunks. Pass in an OpenAI client instance built the
@@ -237,6 +237,7 @@ def answer_with_context(question: str, context_chunks: Sequence[str],
     key handling / config. Swap `model` and the client instance if/when you
     migrate to Groq; the call shape is identical.
     """
+    model = model or current_app.config["GROQ_CHAT_MODEL"]
     if not context_chunks:
         context_block = "(No relevant transcript excerpts were found.)"
     else:

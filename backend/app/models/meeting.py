@@ -9,7 +9,9 @@ class Meeting(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
 
     title = db.Column(db.String(255), nullable=False)
-    status = db.Column(db.String(20), nullable=False, default="uploaded")  # uploaded | processing | processed
+    status = db.Column(
+        db.String(20), nullable=False, default="uploaded"
+    )  # uploaded | processing | processed | failed
     duration_seconds = db.Column(db.Integer, nullable=False, default=0)
     participant_count = db.Column(db.Integer, nullable=False, default=0)
     action_item_count = db.Column(db.Integer, nullable=False, default=0)
@@ -23,6 +25,9 @@ class Meeting(db.Model):
     risks = db.Column(db.JSON, nullable=True)          # list[str]
     action_items = db.Column(db.JSON, nullable=True)   # list[{text, owner, due_date}]
     processing_error = db.Column(db.Text, nullable=True)
+    processing_started_at = db.Column(db.DateTime, nullable=True)
+    processing_attempts = db.Column(db.Integer, nullable=False, default=0)
+    last_processing_error = db.Column(db.Text, nullable=True)
 
     meeting_date = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
@@ -42,6 +47,13 @@ class Meeting(db.Model):
             "risks": self.risks,
             "action_items": self.action_items,
             "processing_error": self.processing_error,
+            "processing_started_at": (
+                self.processing_started_at.isoformat()
+                if self.processing_started_at
+                else None
+            ),
+            "processing_attempts": self.processing_attempts,
+            "last_processing_error": self.last_processing_error,
             "meeting_date": self.meeting_date.isoformat(),
             "created_at": self.created_at.isoformat(),
         }

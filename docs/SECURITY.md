@@ -25,6 +25,12 @@ with server-generated filenames. A production deployment must use a durable,
 access-controlled volume or object storage adapter; ephemeral application disks
 will lose files on redeploy.
 
+PDF reports are generated in a same-directory temporary file, validated, and
+atomically replaced into the final report path. If the database update for
+`has_pdf` fails after replacement, the valid PDF is intentionally retained and
+`has_pdf` may remain false until a later reconciliation or regeneration. This
+avoids deleting a valid report because metadata persistence failed.
+
 ## Secret rotation
 
 No API key is committed in this repository. Audit Git history and deployment

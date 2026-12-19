@@ -36,6 +36,17 @@ before the database commit, the published file can remain as an orphan because
 filesystem and database commits are not one transaction; orphan reconciliation
 is a separate operational step.
 
+Meeting deletion writes a durable cleanup ledger record in the same database
+transaction as chat-message and meeting-row deletion. Files are removed only
+after that transaction commits. Missing files are treated as already cleaned;
+failed audio/PDF cleanup keeps the ledger row in `pending` status. Operators can
+retry records with `flask retry-deletion-cleanups`. Cleanup rows are locked while
+being processed, so concurrent retry workers do not process the same record at
+the same time. A crash after file deletion but before the cleanup status commit
+is safe to retry because deleted files are treated as missing. The ledger does
+not make PostgreSQL and filesystem operations one atomic transaction, and the
+command is intentionally manual rather than running at application startup.
+
 PDF reports are generated in a same-directory temporary file, validated, and
 atomically replaced into the final report path. If the database update for
 `has_pdf` fails after replacement, the valid PDF is intentionally retained and

@@ -131,9 +131,9 @@ def publish_upload(temporary_path: str, user_id: int) -> str:
     raise OSError("Could not allocate a unique upload destination")
 
 
-def remove_owned_file(path: str | None, root: str, *, context: str = "managed file") -> None:
+def remove_owned_file(path: str | None, root: str, *, context: str = "managed file") -> bool:
     if not path:
-        return
+        return True
     try:
         candidate = Path(path).resolve()
         root_path = Path(root).resolve()
@@ -141,11 +141,13 @@ def remove_owned_file(path: str | None, root: str, *, context: str = "managed fi
             current_app.logger.warning(
                 "Refused %s deletion outside configured root", context
             )
-            return
+            return False
         if candidate.is_file():
             candidate.unlink()
+        return True
     except OSError:
         current_app.logger.exception("Could not remove %s", context)
+        return False
 
 
 class AuthAttemptLimiter:

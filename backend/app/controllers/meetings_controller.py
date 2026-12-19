@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 from app.extensions import db
 from app.models.meeting import Meeting
 from app.models.chat_message import ChatMessage
+from app.models.meeting_deletion_cleanup import MeetingDeletionCleanup
 import os
 from flask import current_app
 from app.utils.audio import get_duration_seconds
@@ -139,21 +140,104 @@ def create_meeting(user_id, data):
 
 
 def delete_meeting(user_id, meeting_id):
-    meeting = Meeting.query.filter_by(id=meeting_id, user_id=user_id).first()
+    meeting = (
+        Meeting.query.filter_by(id=meeting_id, user_id=user_id)
+        .with_for_update()
+        .first()
+    )
     if not meeting:
         return False
     file_path = meeting.file_path
-    ChatMessage.query.filter_by(meeting_id=meeting_id, user_id=user_id).delete(
-        synchronize_session=False
+    pdf_path = os.path.join(
+        current_app.config["PDF_FOLDER"], str(user_id), f"{meeting_id}.pdf"
     )
-    db.session.delete(meeting)
-    db.session.commit()
-    remove_owned_file(file_path, current_app.config["UPLOAD_FOLDER"])
-    remove_owned_file(
-        os.path.join(current_app.config["PDF_FOLDER"], str(user_id), f"{meeting_id}.pdf"),
-        current_app.config["PDF_FOLDER"],
+    cleanup = MeetingDeletionCleanup(
+        user_id=user_id,
+        original_meeting_id=meeting_id,
+        audio_path=file_path,
+        pdf_path=pdf_path,
+        status="pending",
+        attempt_count=0,
     )
+    try:
+        db.session.add(cleanup)
+        ChatMessage.query.filter_by(meeting_id=meeting_id, user_id=user_id).delete(
+            synchronize_session=False
+        )
+        db.session.delete(meeting)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception("Meeting deletion transaction failed")
+        raise
+
+    process_deletion_cleanup(cleanup.id)
     return True
+
+
+def process_deletion_cleanup(cleanup_id):
+    """Attempt one cleanup record while retaining it for safe retries."""
+    try:
+        cleanup = (
+            MeetingDeletionCleanup.query.filter_by(id=cleanup_id)
+            .with_for_update()
+            .first()
+        )
+        if not cleanup or cleanup.status == "completed":
+            db.session.rollback()
+            return {"status": "completed", "attempted": False}
+
+        cleanup.attempt_count += 1
+        cleanup.last_cleanup_error = None
+        audio_ok = remove_owned_file(
+            cleanup.audio_path,
+            current_app.config["UPLOAD_FOLDER"],
+            context="meeting deletion audio cleanup",
+        )
+        pdf_ok = remove_owned_file(
+            cleanup.pdf_path,
+            current_app.config["PDF_FOLDER"],
+            context="meeting deletion PDF cleanup",
+        )
+        if audio_ok and pdf_ok:
+            cleanup.status = "completed"
+            cleanup.last_cleanup_error = None
+            result = {"status": "completed", "attempted": True}
+        else:
+            cleanup.status = "pending"
+            cleanup.last_cleanup_error = "One or more managed files could not be removed."
+            result = {"status": "pending", "attempted": True}
+        db.session.commit()
+        return result
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception("Meeting deletion cleanup attempt failed")
+        return {"status": "pending", "attempted": True, "failed": True}
+
+
+def retry_pending_deletion_cleanups():
+    cleanup_ids = [
+        cleanup.id
+        for cleanup in MeetingDeletionCleanup.query.filter_by(status="pending")
+        .order_by(MeetingDeletionCleanup.id)
+        .all()
+    ]
+    completed = 0
+    pending = 0
+    failed_attempts = 0
+    for cleanup_id in cleanup_ids:
+        result = process_deletion_cleanup(cleanup_id)
+        if result["status"] == "completed":
+            completed += 1
+        else:
+            pending += 1
+            failed_attempts += 1
+    return {
+        "examined": len(cleanup_ids),
+        "completed": completed,
+        "pending": pending,
+        "failed_attempts": failed_attempts,
+    }
 
 def get_meeting_by_id(user_id, meeting_id):
     meeting = Meeting.query.filter_by(id=meeting_id, user_id=user_id).first()

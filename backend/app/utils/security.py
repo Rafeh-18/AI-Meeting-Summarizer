@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import errno
 import os
+import tempfile
 import time
 from collections import defaultdict, deque
 from pathlib import Path
@@ -57,44 +59,93 @@ def validate_upload(file_storage, user_id: int) -> tuple[str | None, dict | None
     if content_type and content_type not in MIME_TYPES.get(extension, set()):
         return None, {"errors": {"file": "The file type does not match its extension."}}
 
-    # Save under a random server-generated name before inspecting bytes.
+    # Save under a temporary server-generated name before inspecting bytes.
     upload_dir = Path(current_app.config["UPLOAD_FOLDER"]).resolve()
     user_dir = (upload_dir / str(user_id)).resolve()
     if upload_dir not in user_dir.parents:
         return None, {"errors": {"file": "Invalid upload destination."}}
-    user_dir.mkdir(parents=True, exist_ok=True)
-    stored_path = user_dir / f"{os.urandom(16).hex()}.{extension}"
+    temporary_path = None
     try:
-        file_storage.save(stored_path)
+        user_dir.mkdir(parents=True, exist_ok=True)
+        temporary_fd, temporary_path = tempfile.mkstemp(
+            prefix=f".{os.urandom(16).hex()}-",
+            suffix=f".{extension}.uploading",
+            dir=user_dir,
+        )
+        os.close(temporary_fd)
+        file_storage.save(temporary_path)
     except OSError:
-        stored_path.unlink(missing_ok=True)
+        remove_owned_file(temporary_path, str(upload_dir), context="upload temporary cleanup")
         return None, {"errors": {"file": "The uploaded file could not be stored."}}
     try:
-        if stored_path.stat().st_size > current_app.config["MAX_UPLOAD_BYTES"]:
-            stored_path.unlink(missing_ok=True)
+        if Path(temporary_path).stat().st_size > current_app.config["MAX_UPLOAD_BYTES"]:
+            remove_owned_file(temporary_path, str(upload_dir), context="oversized upload cleanup")
             return None, {"errors": {"file": "The uploaded file is too large."}}
-        if not has_valid_signature(str(stored_path), extension):
-            stored_path.unlink(missing_ok=True)
+        if not has_valid_signature(temporary_path, extension):
+            remove_owned_file(temporary_path, str(upload_dir), context="invalid upload cleanup")
             return None, {"errors": {"file": "The uploaded file is malformed or unsupported."}}
-        return str(stored_path), None
+        return temporary_path, None
     except OSError:
-        stored_path.unlink(missing_ok=True)
+        remove_owned_file(temporary_path, str(upload_dir), context="upload validation cleanup")
         return None, {"errors": {"file": "The uploaded file could not be inspected."}}
 
 
-def remove_owned_file(path: str | None, root: str) -> None:
+def publish_upload(temporary_path: str, user_id: int) -> str:
+    """Atomically publish a validated temporary upload without overwriting."""
+    upload_dir = Path(current_app.config["UPLOAD_FOLDER"]).resolve()
+    user_dir = (upload_dir / str(user_id)).resolve()
+    candidate = Path(temporary_path).resolve()
+    if upload_dir not in user_dir.parents or user_dir not in candidate.parents:
+        raise OSError("Invalid upload destination")
+    if candidate.suffix != ".uploading" or not candidate.is_file():
+        raise OSError("Invalid upload temporary file")
+
+    extension = candidate.name.rsplit(".", 2)[-2].lower()
+    if extension not in current_app.config["ALLOWED_EXTENSIONS"]:
+        raise OSError("Invalid upload extension")
+
+    for _ in range(10):
+        final_path = user_dir / f"{os.urandom(16).hex()}.{extension}"
+        try:
+            # A hard link is an atomic same-filesystem create-if-absent
+            # operation on the target Windows and POSIX filesystems. It makes
+            # the complete temporary file visible without replacing a target.
+            os.link(candidate, final_path)
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            if exc.errno in {errno.EXDEV, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EPERM}:
+                raise OSError(
+                    "Atomic no-overwrite upload publication is unsupported"
+                ) from exc
+            raise OSError("Atomic upload publication failed") from exc
+
+        try:
+            os.unlink(candidate)
+        except OSError:
+            current_app.logger.exception(
+                "Could not remove temporary upload after publication",
+                extra={"user_id": user_id, "operation": "upload temporary cleanup"},
+            )
+        return str(final_path)
+    raise OSError("Could not allocate a unique upload destination")
+
+
+def remove_owned_file(path: str | None, root: str, *, context: str = "managed file") -> None:
     if not path:
         return
     try:
         candidate = Path(path).resolve()
         root_path = Path(root).resolve()
         if root_path not in candidate.parents:
-            current_app.logger.warning("Refused file deletion outside configured root")
+            current_app.logger.warning(
+                "Refused %s deletion outside configured root", context
+            )
             return
         if candidate.is_file():
             candidate.unlink()
     except OSError:
-        current_app.logger.exception("Could not remove managed file")
+        current_app.logger.exception("Could not remove %s", context)
 
 
 class AuthAttemptLimiter:

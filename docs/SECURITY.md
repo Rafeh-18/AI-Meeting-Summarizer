@@ -25,6 +25,17 @@ with server-generated filenames. A production deployment must use a durable,
 access-controlled volume or object storage adapter; ephemeral application disks
 will lose files on redeploy.
 
+Audio uploads are first written to a unique temporary file in the target user
+directory. Size, container signature, and duration validation complete before
+the complete file is atomically published with a same-filesystem, no-overwrite
+hard-link operation. Unreadable or zero-length audio is rejected, and temporary
+or newly published files are removed when validation or meeting persistence
+fails. Cleanup is confined to the configured upload root; cleanup failures are
+logged for operational follow-up. If the process crashes after publication but
+before the database commit, the published file can remain as an orphan because
+filesystem and database commits are not one transaction; orphan reconciliation
+is a separate operational step.
+
 PDF reports are generated in a same-directory temporary file, validated, and
 atomically replaced into the final report path. If the database update for
 `has_pdf` fails after replacement, the valid PDF is intentionally retained and

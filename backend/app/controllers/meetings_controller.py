@@ -5,7 +5,7 @@ from app.models.chat_message import ChatMessage
 import os
 from flask import current_app
 from app.utils.audio import get_duration_seconds
-from app.utils.security import remove_owned_file, validate_upload
+from app.utils.security import publish_upload, remove_owned_file, validate_upload
 
 
 def create_meeting_from_file(user_id, file_storage, title=None):
@@ -13,33 +13,67 @@ def create_meeting_from_file(user_id, file_storage, title=None):
     if error:
         return None, error
 
-    duration = get_duration_seconds(file_path)
+    temporary_path = file_path
+    duration = get_duration_seconds(temporary_path)
+    if duration is None or duration <= 0:
+        remove_owned_file(
+            temporary_path,
+            current_app.config["UPLOAD_FOLDER"],
+            context="unreadable audio cleanup",
+        )
+        return None, {"errors": {"file": "The uploaded audio could not be read."}}
     if duration > current_app.config["MAX_MEETING_DURATION_SECONDS"]:
-        remove_owned_file(file_path, current_app.config["UPLOAD_FOLDER"])
+        remove_owned_file(
+            temporary_path,
+            current_app.config["UPLOAD_FOLDER"],
+            context="over-duration upload cleanup",
+        )
         return None, {"errors": {"file": "The meeting exceeds the maximum duration."}}
 
     raw_title = (title or "").strip()
     if len(raw_title) > current_app.config["MAX_MEETING_TITLE_LENGTH"]:
-        remove_owned_file(file_path, current_app.config["UPLOAD_FOLDER"])
+        remove_owned_file(
+            temporary_path,
+            current_app.config["UPLOAD_FOLDER"],
+            context="invalid title upload cleanup",
+        )
         return None, {"errors": {"title": "Meeting title is too long."}}
     resolved_title = raw_title or "Untitled meeting"
-    meeting = Meeting(
-        user_id=user_id,
-        title=resolved_title,
-        status="uploaded",
-        duration_seconds=duration,
-        participant_count=0,
-        action_item_count=0,
-        has_pdf=False,
-        file_path=file_path,
-        meeting_date=datetime.utcnow(),
-    )
+    published_path = None
     try:
+        published_path = publish_upload(temporary_path, user_id)
+        meeting = Meeting(
+            user_id=user_id,
+            title=resolved_title,
+            status="uploaded",
+            duration_seconds=duration,
+            participant_count=0,
+            action_item_count=0,
+            has_pdf=False,
+            file_path=published_path,
+            meeting_date=datetime.utcnow(),
+        )
         db.session.add(meeting)
         db.session.commit()
     except Exception:
         db.session.rollback()
-        remove_owned_file(file_path, current_app.config["UPLOAD_FOLDER"])
+        remove_owned_file(
+            published_path,
+            current_app.config["UPLOAD_FOLDER"],
+            context="database failure upload cleanup",
+        )
+        if published_path:
+            remove_owned_file(
+                temporary_path,
+                current_app.config["UPLOAD_FOLDER"],
+                context="database failure temporary upload cleanup",
+            )
+        else:
+            remove_owned_file(
+                temporary_path,
+                current_app.config["UPLOAD_FOLDER"],
+                context="database failure upload cleanup",
+            )
         raise
     return meeting.to_dict(), None
 

@@ -1,4 +1,5 @@
 from io import BytesIO
+import os
 from pathlib import Path
 
 from app.extensions import db
@@ -121,6 +122,104 @@ def test_upload_rejects_malformed_oversized_and_invalid_mime(client, app):
         headers=headers,
     )
     assert oversized.status_code == 400
+
+
+def test_upload_persists_only_after_readable_duration_is_available(
+    client, app, monkeypatch
+):
+    user = register(client)
+    monkeypatch.setattr(
+        "app.controllers.meetings_controller.get_duration_seconds", lambda path: 12
+    )
+    response = client.post(
+        "/api/meetings/upload",
+        data={"file": (BytesIO(valid_wav()), "meeting.wav", "audio/wav")},
+        headers=protected_headers(client),
+    )
+
+    assert response.status_code == 201
+    meeting = response.get_json()["meeting"]
+    stored_path = Path(app.config["UPLOAD_FOLDER"]) / str(user["id"])
+    files = list(stored_path.glob("*.wav"))
+    assert len(files) == 1
+    with app.app_context():
+        persisted = Meeting.query.filter_by(id=meeting["id"]).one()
+        assert Path(persisted.file_path) == files[0]
+    assert not list(stored_path.glob("*.uploading"))
+
+
+def test_upload_commits_when_temporary_cleanup_after_publication_fails(
+    client, app, monkeypatch
+):
+    user = register(client)
+    monkeypatch.setattr(
+        "app.controllers.meetings_controller.get_duration_seconds", lambda path: 12
+    )
+    real_unlink = os.unlink
+
+    def fail_temporary_unlink(path):
+        if str(path).endswith(".uploading"):
+            raise OSError("simulated temporary cleanup failure")
+        return real_unlink(path)
+
+    monkeypatch.setattr("app.utils.security.os.unlink", fail_temporary_unlink)
+    response = client.post(
+        "/api/meetings/upload",
+        data={"file": (BytesIO(valid_wav()), "meeting.wav", "audio/wav")},
+        headers=protected_headers(client),
+    )
+
+    assert response.status_code == 201
+    stored_path = Path(app.config["UPLOAD_FOLDER"]) / str(user["id"])
+    assert len(list(stored_path.glob("*.wav"))) == 1
+    temporary_files = list(stored_path.glob("*.uploading"))
+    assert len(temporary_files) == 1
+    monkeypatch.undo()
+    real_unlink(temporary_files[0])
+
+
+def test_upload_rejects_duration_extraction_failure_and_cleans_file(client, app, monkeypatch):
+    register(client)
+    monkeypatch.setattr(
+        "app.controllers.meetings_controller.get_duration_seconds", lambda path: None
+    )
+    response = client.post(
+        "/api/meetings/upload",
+        data={"file": (BytesIO(valid_wav()), "meeting.wav", "audio/wav")},
+        headers=protected_headers(client),
+    )
+
+    assert response.status_code == 400
+    assert response.get_json() == {
+        "errors": {"file": "The uploaded audio could not be read."}
+    }
+    upload_dir = Path(app.config["UPLOAD_FOLDER"])
+    assert not list(upload_dir.rglob("*.wav"))
+    assert not list(upload_dir.rglob("*.uploading"))
+
+
+def test_upload_commit_failure_rolls_back_and_cleans_published_file(
+    client, app, monkeypatch
+):
+    register(client)
+    monkeypatch.setattr(
+        "app.controllers.meetings_controller.get_duration_seconds", lambda path: 12
+    )
+
+    def fail_commit():
+        raise RuntimeError("simulated commit failure")
+
+    monkeypatch.setattr(db.session, "commit", fail_commit)
+    response = client.post(
+        "/api/meetings/upload",
+        data={"file": (BytesIO(valid_wav()), "meeting.wav", "audio/wav")},
+        headers=protected_headers(client),
+    )
+
+    assert response.status_code == 500
+    upload_dir = Path(app.config["UPLOAD_FOLDER"])
+    assert not list(upload_dir.rglob("*.wav"))
+    assert not list(upload_dir.rglob("*.uploading"))
 
 
 def test_delete_meeting_removes_audio_and_pdf(client, app):
